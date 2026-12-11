@@ -13,6 +13,7 @@ import me.santio.minehututils.coroutines.exceptionHandler
 import me.santio.minehututils.database.DatabaseHandler
 import me.santio.minehututils.database.DatabaseHook
 import me.santio.minehututils.database.models.MarketplaceMessage
+import me.santio.minehututils.database.models.MarketplaceTemplate
 import me.santio.minehututils.database.models.Settings
 import me.santio.minehututils.factories.EmbedFactory
 import me.santio.minehututils.iron
@@ -36,11 +37,13 @@ import net.dv8tion.jda.api.utils.MarkdownSanitizer
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 
 object MarketplaceManager: DatabaseHook {
 
     private val logger = LoggerFactory.getLogger(MarketplaceManager::class.java)
+    private val RETENTION = 7.days
 
     private val INVITE_REGEX = Regex(
         "(https?://)?(www\\.)?((discord(app)?\\.com/invite)|(discord\\.gg))/(\\w+)",
@@ -79,24 +82,61 @@ object MarketplaceManager: DatabaseHook {
         )
     }
 
-    fun handlePosting(e: IModalCallback, type: String) {
+    suspend fun getTemplate(guildId: String, userId: String, type: String): MarketplaceTemplate? {
+        val cutoff = System.currentTimeMillis() - RETENTION.inWholeMilliseconds
+
+        return iron.prepare(
+            "SELECT * FROM marketplace_templates WHERE guild_id = ? AND user_id = ? AND type = ? AND updated_at >= ?",
+            guildId,
+            userId,
+            type,
+            cutoff
+        ).singleNullable()
+    }
+
+    suspend fun saveTemplate(template: MarketplaceTemplate) {
+        iron.prepare(
+            """
+                INSERT INTO marketplace_templates(guild_id, user_id, type, title, content, updated_at)
+                VALUES (:guildId, :userId, :type, :title, :content, :updatedAt)
+                ON CONFLICT(guild_id, user_id, type) DO UPDATE SET
+                    title = excluded.title,
+                    content = excluded.content,
+                    updated_at = excluded.updated_at
+            """.trimIndent(),
+            template.bindings()
+        )
+    }
+
+    suspend fun handlePosting(e: IModalCallback, type: String) {
         if (e.isAcknowledged) return
 
+        val template = getTemplate(e.guild!!.id, e.user.id, type)
+
         e.replyModal(Modal("minehut:marketplace:modal:$type", "Customize your listing") {
-            label("The title of your listing", child = TextInput("minehut:listing:title", TextInputStyle.SHORT, requiredLength = IntRange(1, 100)))
+            label("The title of your listing", child = TextInput("minehut:listing:title", TextInputStyle.SHORT, requiredLength = IntRange(1, 100), value = template?.title))
             // Leaves room for the listing header within Discord's 4096 character embed limit
-            label("The description of your listing", child = TextInput("minehut:listing:description", TextInputStyle.PARAGRAPH, requiredLength = IntRange(1, 3800)))
+            label("The description of your listing", child = TextInput("minehut:listing:description", TextInputStyle.PARAGRAPH, requiredLength = IntRange(1, 3800), value = template?.content))
         }).queue()
     }
 
     suspend fun handleSubmit(event: ModalInteractionEvent, type: String) {
-        val settings = DatabaseHandler.getSettings(event.guild!!.id)
-        if (!isAvailable(event, settings, type)) return
-
         val title =
             event.getValue("minehut:listing:title")?.asString ?: error("No title provided")
         val description = event.getValue("minehut:listing:description")?.asString
             ?: error("No description provided")
+
+        saveTemplate(MarketplaceTemplate(
+            guildId = event.guild!!.id,
+            userId = event.user.id,
+            type = type,
+            title = title,
+            content = description,
+            updatedAt = System.currentTimeMillis()
+        ))
+
+        val settings = DatabaseHandler.getSettings(event.guild!!.id)
+        if (!isAvailable(event, settings, type)) return
 
         // Restrict the number of repetitive empty lines
         val trimmed = description.lines().joinToString("\n") { line -> line.trim() }
@@ -316,9 +356,11 @@ object MarketplaceManager: DatabaseHook {
 
     fun clearOldMessages() {
         scope.launch(exceptionHandler) {
-            val now = System.currentTimeMillis()
-            messages.values.removeIf { now - it.postedAt > 604800000 } // 7 days
-            iron.prepare("DELETE FROM marketplace_logs WHERE posted_at < ?", now - 604800000)
+            val cutoff = System.currentTimeMillis() - RETENTION.inWholeMilliseconds
+
+            messages.values.removeIf { it.postedAt < cutoff }
+            iron.prepare("DELETE FROM marketplace_logs WHERE posted_at < ?", cutoff)
+            iron.prepare("DELETE FROM marketplace_templates WHERE updated_at < ?", cutoff)
         }
     }
 
