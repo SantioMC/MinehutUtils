@@ -84,12 +84,13 @@ object Minehut {
 
         scope.launch(exceptionHandler) {
             try {
-                fetchServers()?.let {
+                val response = requestServers()
+                response.takeIf { it.success }?.body()?.servers?.let {
                     serverCache = it
                     PlayerHistory.record(it)
                     if (failedRefreshes > 0) logger.info("Server list refresh recovered after {} failed attempts", failedRefreshes)
                     failedRefreshes = 0
-                } ?: refreshFailed("the API returned an unsuccessful response")
+                } ?: refreshFailed("the API returned status ${response.status}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -183,14 +184,10 @@ object Minehut {
 
     fun cachedServers(): List<ListedServer> = serverCache ?: emptyList()
 
+    private suspend fun requestServers() = client.getServers(q = null, category = null, limit = null)
+
     private suspend fun fetchServers(): List<ListedServer>? {
-        return client.getServers(
-            q = null,
-            category = null,
-            limit = null
-        ).takeIf { it.success }
-            ?.body()
-            ?.servers
+        return requestServers().takeIf { it.success }?.body()?.servers
     }
 
     /**
