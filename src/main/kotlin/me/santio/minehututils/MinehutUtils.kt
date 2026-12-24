@@ -18,6 +18,7 @@ import me.santio.minehututils.commands.CommandManager
 import me.santio.minehututils.cooldown.CooldownManager
 import me.santio.minehututils.coroutines.exceptionHandler
 import me.santio.minehututils.database.DatabaseHandler
+import me.santio.minehututils.ext.installTimeout
 import me.santio.minehututils.marketplace.MarketplaceListener
 import me.santio.minehututils.marketplace.MarketplaceManager
 import me.santio.minehututils.minehut.Minehut
@@ -28,6 +29,7 @@ import me.santio.minehututils.sticky.StickyManager
 import me.santio.minehututils.tags.TagContextMenu
 import me.santio.minehututils.tags.TagMentionListener
 import me.santio.minehututils.utils.EnvUtils.env
+import me.santio.minehututils.utils.Health
 import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
@@ -134,11 +136,19 @@ private fun startHeartbeat() {
     val interval = DurationResolver.from(env("HEARTBEAT_INTERVAL", "30s"))
         ?: error("Unknown heartbeat resolver")
 
-    val client = HttpClient(CIO) {}
+    val client = HttpClient(CIO) { installTimeout() }
     val sending = AtomicBoolean(false)
     var failures = 0
+    var healthy = true
 
     timer.schedule(0, interval.toMillis()) {
+        val wasHealthy = healthy
+        healthy = Health.isHealthy(bot)
+        if (!healthy) {
+            if (wasHealthy) logger.warn("The bot is unhealthy, pausing heartbeats until it recovers")
+            return@schedule
+        }
+
         if (!sending.compareAndSet(false, true)) return@schedule // previous heartbeat is still running
 
         scope.launch(exceptionHandler) {
