@@ -49,6 +49,7 @@ The following is a full list of commands that MinehutUtils provides:
 | `status`        | Calculates the status of core Minehut services | ✅      |
 | `marketplace`   | Either request or offer your services          | ✅      |
 | `skript`        | Search for syntax from SkriptHub               | ✅      |
+| `article`       | Search the Minehut help center                 | ✅      |
 | `tags`          | List and send tags                             | ✅      |
 | `Find tag`      | Right-click a message to answer it with a tag  | ✅      |
 | `@bot <text>`   | Mention the bot to get a matching tag          | ✅      |

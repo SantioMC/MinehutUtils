@@ -16,6 +16,8 @@ flyway = "13.8.0"
 sqlite = "3.53.4.0"
 iron = "f77a1ccb6a"
 jemoji = "2.0.0"
+jsoup = "1.24.1"
+copydown = "1.1"
 sentry-plugin = "6.23.0"
 sentry-log4j2 = "8.58.0"
 
@@ -48,6 +50,8 @@ flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
 iron = { module = "gg.ingot.iron:iron", version.ref = "iron" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 jemoji = { module = "net.fellbaum:jemoji", version.ref = "jemoji" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+copydown = { module = "io.github.furstenheim:copy_down", version.ref = "copydown" }
 sentry = { module = "io.sentry:sentry-log4j2", version.ref = "sentry-log4j2" }
 
 [bundles]
