@@ -35,6 +35,8 @@ dependencies {
 //   Client
     implementation(libs.gson)
     implementation(libs.bundles.ktor.client)
+    implementation(libs.jsoup)
+    implementation(libs.copydown)
 
 //    Auto Service
     ksp(libs.autoservice.ksp)

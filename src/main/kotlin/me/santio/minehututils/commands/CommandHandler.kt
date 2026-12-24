@@ -112,6 +112,11 @@ object CommandManager {
                     event.replyChoices(emptyList()).queue()
                 }
 
+                else if result.isNetworkFailure() -> {
+                    logger.info("A request failed while auto-completing '{}': {}", event.name, result.toString())
+                    event.replyChoices(emptyList()).queue()
+                }
+
                 else -> {
                     logger.error("An error occurred while auto-completing the command", result)
                     event.replyChoices(emptyList()).queue()
