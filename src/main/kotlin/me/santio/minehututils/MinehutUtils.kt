@@ -29,6 +29,7 @@ import me.santio.minehututils.tags.TagContextMenu
 import me.santio.minehututils.tags.TagMentionListener
 import me.santio.minehututils.utils.EnvUtils.env
 import net.dv8tion.jda.api.JDA
+import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent
 import org.slf4j.LoggerFactory
@@ -63,6 +64,9 @@ suspend fun main() {
 }
 
 private suspend fun start() {
+    // We only read bot mentions and "Find tag" targets, which Discord sends the content of without the intent
+    Message.suppressContentIntentWarning()
+
     // Create JDA instance
     bot = default(
         env("TOKEN") ?: throw IllegalStateException("No token provided"),
