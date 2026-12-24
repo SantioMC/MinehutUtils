@@ -18,7 +18,6 @@ import net.dv8tion.jda.api.components.selections.SelectOption
 import net.dv8tion.jda.api.components.selections.StringSelectMenu
 import net.dv8tion.jda.api.components.separator.Separator
 import net.dv8tion.jda.api.components.textdisplay.TextDisplay
-import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.User
 import net.dv8tion.jda.api.entities.emoji.Emoji
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent
@@ -58,9 +57,11 @@ class ArticleCommand : SlashCommand {
                 .withEmoji(Emoji.fromUnicode("📖"))
         }
 
-        event.replyComponents(generateMessage(results, articles.first(), event.user.id, event.getOption("user")?.asUser?.id))
+        val mention = event.getOption("user")?.asUser?.id
+        event.replyComponents(generateMessage(results, articles.first(), event.user.id, mention))
             .useComponentsV2()
-            .setAllowedMentions(listOf(Message.MentionType.USER))
+            .setAllowedMentions(emptyList())
+            .mentionUsers(listOfNotNull(mention))
             .queue()
     }
 
@@ -70,7 +71,12 @@ class ArticleCommand : SlashCommand {
 
             val ids = it.componentId.removePrefix("minehut:article:").split(":")
             if (it.user.id != ids[0]) {
-                it.replyEmbeds(EmbedFactory.error("Only the person who executed this command can select a different result", it.guild).build())
+                it.replyEmbeds(
+                    EmbedFactory.error(
+                        "Only the person who executed this command can select a different result",
+                        it.guild
+                    ).build()
+                )
                     .setEphemeral(true).queue()
                 return@listener
             }
@@ -85,7 +91,10 @@ class ArticleCommand : SlashCommand {
             }
 
             it.hook.editOriginalComponents(generateMessage(it.component.options, article, ids[0], ids.getOrNull(1)))
-                .useComponentsV2().queue()
+                .useComponentsV2()
+                .setAllowedMentions(emptyList())
+                .mentionUsers(ids.drop(1))
+                .queue()
         }
     }
 
@@ -112,21 +121,24 @@ class ArticleCommand : SlashCommand {
             string = string.take(ARTICLE_EMBED_PREVIEW_LENGTH).replace(Regex("\n+[^\n]*$"), "")
         }
 
-        return Container.of(listOfNotNull(
-            mention?.let { TextDisplay.of("<@$it> this article from our help center might help you:") },
-            mention?.let { Separator.createInvisible(Separator.Spacing.SMALL) },
-            TextDisplay.of("# ${article.title}\n$string"),
-            Separator.createDivider(Separator.Spacing.SMALL),
-            ActionRow.of(
-                StringSelectMenu.create(listOfNotNull("minehut:article", userId, mention).joinToString(":"))
-                    .addOptions(results)
-                    .setDefaultValues(article.id.toString())
-                    .build()
-            ),
-            Separator.createDivider(Separator.Spacing.SMALL),
-            TextDisplay.of("-# This is only a short preview of the article, Click 'View Article' to read more.").takeIf { shorten },
-            ActionRow.of(Button.link(article.htmlUrl, "View Article"))
-        ))
+        return Container.of(
+            listOfNotNull(
+                mention?.let { TextDisplay.of("<@$it> this article from our help center might help you:") },
+                mention?.let { Separator.createInvisible(Separator.Spacing.SMALL) },
+                TextDisplay.of("# ${article.title}\n$string"),
+                Separator.createDivider(Separator.Spacing.SMALL),
+                ActionRow.of(
+                    StringSelectMenu.create(listOfNotNull("minehut:article", userId, mention).joinToString(":"))
+                        .addOptions(results)
+                        .setDefaultValues(article.id.toString())
+                        .build()
+                ),
+                Separator.createDivider(Separator.Spacing.SMALL),
+                TextDisplay.of("-# This is only a short preview of the article, Click 'View Article' to read more.")
+                    .takeIf { shorten },
+                ActionRow.of(Button.link(article.htmlUrl, "View Article"))
+            )
+        )
     }
 
 }

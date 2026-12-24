@@ -27,7 +27,8 @@ object MarkdownConverter {
         body.select("table, svg").tagName("pre")
             .html("<code>Please click the 'View Article' below to view this content.</code>")
 
-        return copyDown.convert(body.html()).replace(Regex("\n\n+"), "\n")
+        return copyDown.convert(body.html())
+            .replace(Regex("(?ms)(^```$.*?^```$)|\n\n+")) { it.groupValues[1].ifEmpty { "\n" } }
     }
 
 }
