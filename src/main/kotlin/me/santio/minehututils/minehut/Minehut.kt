@@ -4,6 +4,7 @@ import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.*
+import io.ktor.client.plugins.compression.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.request.*
 import io.ktor.http.*
@@ -19,9 +20,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.santio.minehututils.coroutines.exceptionHandler
+import me.santio.minehututils.ext.installTimeout
 import me.santio.minehututils.minehut.mcsrvstat.PingModel
 import me.santio.minehututils.minehut.mcstatus.StatusModel
 import me.santio.minehututils.scope
+import me.santio.minehututils.utils.Health
 import me.santio.sdk.minehut.apis.MinehutApi
 import me.santio.sdk.minehut.models.ListedServer
 import me.santio.sdk.minehut.models.PlayerStats
@@ -48,7 +51,10 @@ object Minehut {
     private var serverCache: List<ListedServer>? = null
     private val refreshing = AtomicBoolean(false)
     private var failedRefreshes = 0
-    private val client = MinehutApi(BASE_URL)
+    private val client = MinehutApi(BASE_URL, httpClientConfig = {
+        it.installTimeout()
+        it.install(ContentEncoding) { gzip() }
+    })
     private val serverNames = ConcurrentHashMap<String, Cached<String>>()
 
     private val ranks = Cached(1.days, 1.minutes) {
@@ -66,6 +72,7 @@ object Minehut {
     const val ICON_URL = "https://minehut-server-icons-live.s3.us-west-2.amazonaws.com"
 
     val httpClient = HttpClient(CIO) {
+        installTimeout()
         install(ContentNegotiation) {
             gson()
         }
@@ -95,6 +102,7 @@ object Minehut {
             } catch (e: Exception) {
                 refreshFailed(e.toString())
             } finally {
+                Health.refreshFinished()
                 refreshing.set(false)
             }
         }
