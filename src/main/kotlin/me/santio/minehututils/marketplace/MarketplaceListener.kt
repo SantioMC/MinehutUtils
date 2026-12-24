@@ -22,6 +22,11 @@ object MarketplaceListener : ListenerAdapter() {
     override fun onButtonInteraction(event: ButtonInteractionEvent) {
         if (!event.isFromGuild) return
 
+        if (event.componentId == "minehut:marketplace:edit") {
+            MarketplaceManager.handleEdit(event)
+            return
+        }
+
         // minehut:marketplace:post:<type>, other buttons are handled by their own listeners
         if (!event.componentId.startsWith("minehut:marketplace:post:")) return
         val type = event.componentId.substringAfter("minehut:marketplace:post:")
@@ -45,7 +50,16 @@ object MarketplaceListener : ListenerAdapter() {
     }
 
     override fun onModalInteraction(event: ModalInteractionEvent) {
-        if (!event.isFromGuild || !event.modalId.startsWith("minehut:marketplace:modal:")) return
+        if (!event.isFromGuild) return
+
+        if (event.modalId.startsWith("minehut:marketplace:edit:")) {
+            scope.launch(exceptionHandler) {
+                MarketplaceManager.handleEditSubmit(event, event.modalId.substringAfter("minehut:marketplace:edit:"))
+            }
+            return
+        }
+
+        if (!event.modalId.startsWith("minehut:marketplace:modal:")) return
         val type = event.modalId.substringAfter("minehut:marketplace:modal:")
         if (type != "offer" && type != "request") return
 
