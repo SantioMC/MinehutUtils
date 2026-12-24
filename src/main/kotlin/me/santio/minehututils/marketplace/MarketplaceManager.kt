@@ -1,5 +1,6 @@
 package me.santio.minehututils.marketplace
 
+import com.google.auto.service.AutoService
 import dev.minn.jda.ktx.interactions.components.Modal
 import dev.minn.jda.ktx.interactions.components.TextInput
 import dev.minn.jda.ktx.interactions.components.button
@@ -16,6 +17,7 @@ import me.santio.minehututils.database.models.MarketplaceMessage
 import me.santio.minehututils.database.models.Settings
 import me.santio.minehututils.factories.EmbedFactory
 import me.santio.minehututils.iron
+import me.santio.minehututils.logger.GuildLogger
 import me.santio.minehututils.resolvers.AutoModResolver
 import me.santio.minehututils.resolvers.DurationResolver.discord
 import me.santio.minehututils.resolvers.EmojiResolver
@@ -25,17 +27,23 @@ import net.dv8tion.jda.api.components.buttons.ButtonStyle
 import net.dv8tion.jda.api.components.textinput.TextInputStyle
 import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.Message
+import net.dv8tion.jda.api.entities.MessageEmbed
+import net.dv8tion.jda.api.entities.User
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel
 import net.dv8tion.jda.api.entities.emoji.Emoji
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent
+import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
 import net.dv8tion.jda.api.exceptions.ErrorResponseException
 import net.dv8tion.jda.api.interactions.callbacks.IModalCallback
 import net.dv8tion.jda.api.interactions.callbacks.IReplyCallback
 import net.dv8tion.jda.api.requests.ErrorResponse
+import net.dv8tion.jda.api.utils.FileUpload
 import net.dv8tion.jda.api.utils.MarkdownSanitizer
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 object MarketplaceManager: DatabaseHook {
@@ -47,6 +55,9 @@ object MarketplaceManager: DatabaseHook {
         RegexOption.IGNORE_CASE
     )
 
+    private val LISTING_LIFETIME = 7.days.inWholeMilliseconds
+    private val EDIT_WINDOW = 24.hours.inWholeMilliseconds
+
     // Read by message delete events while listings are added and cleared from other threads
     private val messages = ConcurrentHashMap<String, MarketplaceMessage>()
 
@@ -55,7 +66,9 @@ object MarketplaceManager: DatabaseHook {
     }
 
     suspend fun fetchAll(): List<MarketplaceMessage> {
-        return iron.prepare("SELECT * FROM marketplace_logs").all()
+        return iron.prepare(
+            "SELECT CAST(id AS TEXT) AS id, posted_by, type, title, content, posted_at FROM marketplace_logs"
+        ).all()
     }
 
     fun getListing(id: String): MarketplaceMessage? {
@@ -79,14 +92,145 @@ object MarketplaceManager: DatabaseHook {
         )
     }
 
+    private suspend fun update(message: MarketplaceMessage) {
+        messages.computeIfPresent(message.id) { _, _ -> message }
+
+        iron.prepare(
+            "UPDATE marketplace_logs SET title = ?, content = ? WHERE id = ?",
+            message.title,
+            message.content,
+            message.id
+        )
+    }
+
     fun handlePosting(e: IModalCallback, type: String) {
         if (e.isAcknowledged) return
 
-        e.replyModal(Modal("minehut:marketplace:modal:$type", "Customize your listing") {
-            label("The title of your listing", child = TextInput("minehut:listing:title", TextInputStyle.SHORT, requiredLength = IntRange(1, 100)))
-            // Leaves room for the listing header within Discord's 4096 character embed limit
-            label("The description of your listing", child = TextInput("minehut:listing:description", TextInputStyle.PARAGRAPH, requiredLength = IntRange(1, 3800)))
-        }).queue()
+        e.replyModal(listingModal("minehut:marketplace:modal:$type", "Customize your listing")).queue()
+    }
+
+    private fun listingModal(id: String, name: String, listing: MarketplaceMessage? = null) = Modal(id, name) {
+        label("The title of your listing", child = TextInput("minehut:listing:title", TextInputStyle.SHORT, requiredLength = IntRange(1, 100), value = listing?.title))
+        // Leaves room for the listing header within Discord's 4096 character embed limit
+        label("The description of your listing", child = TextInput("minehut:listing:description", TextInputStyle.PARAGRAPH, requiredLength = IntRange(1, 3800), value = listing?.content))
+    }
+
+    private fun getEditable(event: IReplyCallback, messageId: String): MarketplaceMessage? {
+        val listing = getListing(messageId)
+            ?.takeIf { System.currentTimeMillis() - it.postedAt <= EDIT_WINDOW }
+
+        val reason = when {
+            listing == null -> "Listings can only be edited for 24 hours after they are posted."
+            listing.postedBy != event.user.id -> "Only the person who posted this listing can edit it."
+            else -> return listing
+        }
+
+        event.replyEmbeds(EmbedFactory.error(reason, event.guild!!).build()).setEphemeral(true).queue()
+        return null
+    }
+
+    fun handleEdit(event: ButtonInteractionEvent) {
+        val listing = getEditable(event, event.messageId) ?: return
+        event.replyModal(listingModal("minehut:marketplace:edit:${listing.id}", "Edit your listing", listing)).queue()
+    }
+
+    suspend fun handleEditSubmit(event: ModalInteractionEvent, messageId: String) {
+        val listing = getEditable(event, messageId) ?: return
+
+        val title =
+            event.getValue("minehut:listing:title")?.asString ?: error("No title provided")
+        val description = event.getValue("minehut:listing:description")?.asString
+            ?: error("No description provided")
+
+        if (title == listing.title && description == listing.content) {
+            event.replyEmbeds(EmbedFactory.default("You didn't change anything, your listing is the same as before.").build())
+                .setEphemeral(true).queue()
+            return
+        }
+
+        val problem = findProblem(title, description)
+        if (problem != null) {
+            event.replyEmbeds(EmbedFactory.error(problem, event.guild!!).build()).setEphemeral(true).queue()
+            return
+        }
+
+        try {
+            event.deferReply(true).queue()
+
+            if (!passesAutoMod(event, title, description)) {
+                event.hook.editOriginalEmbeds(
+                    EmbedFactory.error(
+                        "Your message was caught by the filter, your listing has not been changed.",
+                        event.guild!!
+                    ).build()
+                ).queue()
+                return
+            }
+
+            val message = event.channel.editMessageEmbedsById(
+                listing.id,
+                listingEmbed(event.guild!!, event.user, listing.type, title, description)
+            ).await()
+
+            update(listing.copy(title = title, content = description))
+            logEdit(event, listing, title, description, message.jumpUrl)
+
+            event.hook.editOriginalEmbeds(
+                EmbedFactory.success("Your listing has been updated! ${message.jumpUrl}", event.guild!!).build()
+            ).queue()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Failed to edit the marketplace listing {}: {}", listing.id, e.toString())
+            event.hook.editOriginalEmbeds(
+                EmbedFactory.error("Failed to edit your listing, please try again later.", event.guild!!).build()
+            ).queue()
+        }
+    }
+
+    private suspend fun logEdit(
+        event: ModalInteractionEvent,
+        before: MarketplaceMessage,
+        title: String,
+        description: String,
+        jumpUrl: String
+    ) {
+        val changes = listOf(
+            "--- BEFORE ---", before.title, "", before.content, "",
+            "--- AFTER ---", title, "", description
+        ).joinToString("\n")
+
+        GuildLogger.of(event.guild!!).log(
+            ":identification_card: User: ${event.user.asMention} *(${event.user.name} - ${event.user.id})*",
+            ":label: Type: ${before.type}",
+            ":name_badge: Title: $title",
+            ":link: Listing: $jumpUrl"
+        ).withContext(event)
+            .withFile(FileUpload.fromData(changes.toByteArray(), "listing-${before.id}-edit.txt"))
+            .titled("Marketplace Listing Edited")
+            .post()
+    }
+
+    private fun findProblem(title: String, description: String): String? {
+        // Restrict the number of repetitive empty lines
+        val trimmed = description.lines().joinToString("\n") { line -> line.trim() }
+        if (trimmed.contains("\n\n\n")) { // Check if there are 3 new line characters in a row
+            return "Your message has too many empty lines in a row, try reducing the amount of empty lines."
+        }
+
+        // Restrict Discord invite links
+        if (description.contains(INVITE_REGEX) || title.contains(INVITE_REGEX)) {
+            return "Your message contains a Discord invite link, which is not allowed in marketplace listings."
+        }
+
+        return null
+    }
+
+    private suspend fun passesAutoMod(event: ModalInteractionEvent, title: String, description: String): Boolean {
+        // Run in auto-mod, if the rules can't be checked in time the listing is allowed through
+        return AutoModResolver.parse(event.guild!!, event.member!!, event, title, description)
+            .completeOnTimeout(true, 2, TimeUnit.SECONDS)
+            .await()
     }
 
     suspend fun handleSubmit(event: ModalInteractionEvent, type: String) {
@@ -98,26 +242,9 @@ object MarketplaceManager: DatabaseHook {
         val description = event.getValue("minehut:listing:description")?.asString
             ?: error("No description provided")
 
-        // Restrict the number of repetitive empty lines
-        val trimmed = description.lines().joinToString("\n") { line -> line.trim() }
-        if (trimmed.contains("\n\n\n")) { // Check if there are 3 new line characters in a row
-            event.replyEmbeds(
-                EmbedFactory.error(
-                    "Your message has too many empty lines in a row, try reducing the amount of empty lines.",
-                    event.guild!!
-                ).build()
-            ).setEphemeral(true).queue()
-            return
-        }
-
-        // Restrict Discord invite links
-        if (description.contains(INVITE_REGEX) || title.contains(INVITE_REGEX)) {
-            event.replyEmbeds(
-                EmbedFactory.error(
-                    "Your message contains a Discord invite link, which is not allowed in marketplace listings.",
-                    event.guild!!
-                ).build()
-            ).setEphemeral(true).queue()
+        val problem = findProblem(title, description)
+        if (problem != null) {
+            event.replyEmbeds(EmbedFactory.error(problem, event.guild!!).build()).setEphemeral(true).queue()
             return
         }
 
@@ -138,12 +265,7 @@ object MarketplaceManager: DatabaseHook {
             // Acknowledge now, checking auto-mod and posting the listing can take longer than Discord allows
             event.deferReply(true).queue()
 
-            // Run in auto-mod, if the rules can't be checked in time the listing is allowed through
-            val passes = AutoModResolver.parse(event.guild!!, event.member!!, event, title, description)
-                .completeOnTimeout(true, 2, TimeUnit.SECONDS)
-                .await()
-
-            if (!passes) {
+            if (!passesAutoMod(event, title, description)) {
                 CooldownManager.clear(event.user.id, cooldown)
                 event.hook.editOriginalEmbeds(
                     EmbedFactory.error(
@@ -218,32 +340,11 @@ object MarketplaceManager: DatabaseHook {
             return
         }
 
-        val kind = when (type) {
-            "offer" -> "Offering"
-            "request" -> "Requesting"
-            else -> error("Invalid type provided")
-        }
-
-        val embed = EmbedFactory.default(
-            """
-            | ${EmojiResolver.find(event.guild, "minehut")?.formatted ?: ""} **$kind | ${
-                MarkdownSanitizer.sanitize(title.replace("*", ""))
-                    .ifEmpty { "Untitled" }
-            }**
-            |
-            | $description
-            """.trimMargin()) {
-
-            it.setFooter(
-                "Listing made by ${event.user.name} (${event.user.id})",
-                event.user.avatarUrl
-            )
-
-            it.setColor(getEmbedColor(type))
-        }
-
         channel.sendMessage("Listing posted by ${event.user.asMention}")
-            .addEmbeds(embed.build())
+            .addEmbeds(listingEmbed(event.guild!!, event.user, type, title, description))
+            .addComponents(ActionRow.of(
+                button("minehut:marketplace:edit", "Edit", Emoji.fromFormatted("✏️"), style = ButtonStyle.SECONDARY)
+            ))
             .queue({
                 CooldownManager.set(event.user.id, Cooldown.getMarketplaceType(type), settings.marketplaceCooldown.seconds)
 
@@ -273,6 +374,32 @@ object MarketplaceManager: DatabaseHook {
             }, { err -> listingFailed(event, type, err) })
     }
 
+    private fun listingEmbed(guild: Guild, user: User, type: String, title: String, description: String): MessageEmbed {
+        val kind = when (type) {
+            "offer" -> "Offering"
+            "request" -> "Requesting"
+            else -> error("Invalid type provided")
+        }
+
+        return EmbedFactory.default(
+            """
+            | ${EmojiResolver.find(guild, "minehut")?.formatted ?: ""} **$kind | ${
+                MarkdownSanitizer.sanitize(title.replace("*", ""))
+                    .ifEmpty { "Untitled" }
+            }**
+            |
+            | $description
+            """.trimMargin()) {
+
+            it.setFooter(
+                "Listing made by ${user.name} (${user.id})",
+                user.avatarUrl
+            )
+
+            it.setColor(getEmbedColor(type))
+        }.build()
+    }
+
     suspend fun sendStickyEmbed(channel: TextChannel) {
         // The previous sticky may have been deleted by hand, that shouldn't stop a new one being posted
         val previous = runCatching { getStickyMessage(channel.guild) }.getOrElse {
@@ -292,7 +419,7 @@ object MarketplaceManager: DatabaseHook {
 
                 Once you create a post:
                 🕐 You will need to wait 24 hours before posting again
-                📝 You won't be able to edit it again.
+                ✏️ You can use the **Edit** button on your post to change it for 24 hours
 
                 Read the pinned message in this channel to learn more!
                 """.trimMargin()
@@ -317,9 +444,12 @@ object MarketplaceManager: DatabaseHook {
     fun clearOldMessages() {
         scope.launch(exceptionHandler) {
             val now = System.currentTimeMillis()
-            messages.values.removeIf { now - it.postedAt > 604800000 } // 7 days
-            iron.prepare("DELETE FROM marketplace_logs WHERE posted_at < ?", now - 604800000)
+            messages.values.removeIf { now - it.postedAt > LISTING_LIFETIME }
+            iron.prepare("DELETE FROM marketplace_logs WHERE posted_at < ?", now - LISTING_LIFETIME)
         }
     }
 
 }
+
+@AutoService(DatabaseHook::class)
+class MarketplaceManagerProxy: DatabaseHook by MarketplaceManager

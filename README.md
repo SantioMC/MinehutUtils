@@ -131,6 +131,9 @@ Start with using `/settings channel marketplace channel:` to configure which cha
 to. You can then use `/settings cooldown marketplace cooldown:` to configure the cooldown for the marketplace command.
 The cooldown is applied per listing kind per user.
 
+The author of a listing can change it with the Edit button for 24 hours after posting it. Edits don't affect the
+cooldown, go through the same checks as new listings, and are sent to the log channel if one is set.
+
 #### Logs
 
 The bot no longer uses environment variables to configure the log channel, instead you can use the `/settings log channel:`
